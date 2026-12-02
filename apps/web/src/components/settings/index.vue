@@ -47,7 +47,7 @@ import { hasDesktopUpdate } from "@/stores/desktopUpdate";
 import { multiTenantEnabled } from "@/stores/settings";
 import { currentUser, publicWeb } from "@/stores/multiTenant";
 import http from "@/lib/http";
-import { isMobile } from "@/lib/platform";
+import { isLocalMobile, isMobile } from "@/lib/platform";
 import {
   IconSettings,
   IconPhotoVideo,
@@ -81,9 +81,10 @@ const allSettingsPanels = [
     component: defineAsyncComponent(() => import("./panels/pluginMarket/index.vue")),
   },
   { id: "mcp", label: "MCP", icon: IconPlugConnected, groupLabel: "通讯", component: defineAsyncComponent(() => import("./panels/mcp/index.vue")) },
-  ...(!isMobile
-    ? [{ id: "deviceLink", label: "设备互联", icon: IconDevices, component: defineAsyncComponent(() => import("./panels/deviceLink/index.vue")) }]
-    : []),
+  // ACT: 手机独立运行时同样可以共享本机后端；仅在手机作为客户端连接其他设备时隐藏。
+  ...(isMobile && !isLocalMobile
+    ? []
+    : [{ id: "deviceLink", label: "设备互联", icon: IconDevices, component: defineAsyncComponent(() => import("./panels/deviceLink/index.vue")) }]),
   {
     id: "personalization",
     label: "个性化",
