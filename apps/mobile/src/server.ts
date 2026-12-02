@@ -21,7 +21,34 @@ let origin = "";
 setRuntimeHost("mobile");
 process.env.TOONFLOW_DATA_DIR = directory;
 await mkdir(exportDirectory, { recursive: true });
-const connection = await createRemoteConnection(directory, { deviceName: process.env.TOONFLOW_MOBILE_DEVICE_NAME || "Toonflow Android", appVersion: config.app.version });
+let toonflow: express.Express | undefined;
+let stopAutomations: (() => Promise<void>) | undefined;
+let sharing: typeof import("@toonflow/server/mobileLink") | undefined;
+let localPort = 0;
+const connection = await createRemoteConnection(directory, {
+  deviceName: process.env.TOONFLOW_MOBILE_DEVICE_NAME || "Toonflow Android",
+  appVersion: config.app.version,
+  // ACT: 手机独立运行时同时是共享后端；连接其他设备前必须先关闭本机共享，且不能连接本机自己的地址。
+  validateTarget(source) {
+    if (!toonflow || !sharing) return;
+    const target = new URL(source);
+    const status = sharing.getMobileLinkStatus(toonflow);
+    if (status.enabled || sharing.getMobileLinkConfig().enabled) {
+      throw Object.assign(new Error("请先在设置 → 设备互联中关闭“允许其他设备连接”"), { status: 409 });
+    }
+    const localHost = /^(127\.|localhost$|\[::1\]$)/.test(target.hostname);
+    const port = Number(target.port || (target.protocol === "https:" ? 443 : 80));
+    if ([...status.addresses, status.publicUrl].includes(target.origin) || localHost && (port === status.port || port === localPort)) {
+      throw new Error("不能连接当前设备自己的服务地址");
+    }
+  },
+  async onChange() {
+    if (!toonflow || !sharing) return;
+    sharing.suspendMobileLinkRuntime(toonflow);
+    const { stopMcpRuntime } = await import("@toonflow/server/mcp");
+    await stopMcpRuntime();
+  },
+});
 // ACT: 临时导出不属于项目数据；应用被系统终止后，下次启动清理未完成的导出。
 for (const entry of await readdir(exportDirectory, { withFileTypes: true })) {
   if (entry.isFile() && exportId.test(entry.name)) await rm(resolve(exportDirectory, entry.name));
@@ -100,8 +127,6 @@ app.route("/api/mobile/exports/:id")
   });
 app.use("/api/connection", connection.router);
 
-let toonflow: express.Express | undefined;
-let stopAutomations: (() => Promise<void>) | undefined;
 if (connection.proxy) {
   app.use(connection.proxy);
 } else {
@@ -117,6 +142,9 @@ if (connection.proxy) {
     pluginRevision: fromSource ? undefined : (await readFile(resolve(resources, "revision.txt"), "utf8")).trim(),
   });
   app.use(toonflow);
+  // ACT: 手机独立运行时同时作为共享后端，其他设备可通过“设备互联”连接本机；切为客户端时由 onChange 停止。
+  sharing = await import("@toonflow/server/mobileLink");
+  await sharing.startMobileLinkRuntime(toonflow).catch(error => console.error("设备互联启动失败：", error));
 }
 app.use((error: Error & { status?: number }, _request: express.Request, response: express.Response, next: express.NextFunction) => {
   if (response.headersSent) return next(error);
@@ -128,6 +156,7 @@ const server = app.listen(0, "127.0.0.1");
 await once(server, "listening");
 const address = server.address();
 if (!address || typeof address === "string") throw new Error("无法获取本地服务端口");
+localPort = address.port;
 origin = `http://127.0.0.1:${address.port}`;
 if (toonflow) {
   const { initializeMcpRuntime } = await import("@toonflow/server/mcp");
